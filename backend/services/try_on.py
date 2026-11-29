@@ -12,8 +12,8 @@ TRY_ON_PROMPT = (
     'and must remain the base photograph. Image 2 is only the garment reference. '
     'Dress the person in the exact garment from image 2, preserving its color, '
     'material, silhouette, length, hood, fastenings, pockets and visible details. '
-    'Preserve the person identity, face, hair, body proportions, pose, hands, '
-    'background and framing. Change only clothing and necessary occlusion. '
+    'Preserve the person identity, face, hair, body proportions, pose, hands '
+    'and framing. Replace the background with a clean, neutral white studio backdrop. '
     'Use realistic fit, lighting, shadows and fabric folds. Return only the '
     'edited photograph, no collage, labels or reference images.'
 )
@@ -36,7 +36,8 @@ async def generate_try_on(
                 'Edit image 1 to show this person wearing the complete outfit shown in the '
                 'remaining reference images, in order: top, bottom, optional outer layer. '
                 'Preserve each reference garment’s silhouette, length, color and details. '
-                'Keep the person’s face, hair, proportions, pose, background and framing. '
+                'Keep the person’s face, hair, proportions, pose and framing. '
+                'Replace the background with a clean, neutral white studio backdrop. '
                 'Return one realistic edited photograph.'
             )
         if generation_lock.locked():

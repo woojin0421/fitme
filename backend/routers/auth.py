@@ -250,9 +250,16 @@ def fitting_owner(authorization: str | None):
     return None
 
 
-def record_fitting(result_id: str, email: str):
+def record_fitting(result_id: str, email: str, item_ids: list[str] | None = None):
     with database() as db:
         db.execute('INSERT INTO fittings VALUES (?, ?, ?)', (result_id, email, int(time.time())))
+        if item_ids:
+            from services import wardrobe
+            by_id = {c['id']: c for c in wardrobe.list_clothes()}
+            clothes_list = [by_id[i] for i in item_ids if i in by_id]
+            if clothes_list:
+                _snap_clothes[result_id] = clothes_list
+                db.execute('INSERT OR REPLACE INTO snap_clothes VALUES (?, ?)', (result_id, json.dumps(clothes_list)))
 
 
 @router.get('/fittings')

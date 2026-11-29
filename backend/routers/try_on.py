@@ -26,13 +26,13 @@ async def job_status(job_id: str):
     return {key: value for key, value in job.items() if key != 'finished'}
 
 
-async def run_outfit_job(job_id, person, garment, extra, owner):
+async def run_outfit_job(job_id, person, garment, extra, owner, item_ids=None):
     job = jobs[job_id]
     logger.info('Fitting job started: %s', job_id)
     try:
         result = await generate_try_on(person, garment, extra)
         if owner:
-            await run_in_threadpool(record_fitting, result['result_id'], owner)
+            await run_in_threadpool(record_fitting, result['result_id'], owner, item_ids)
         job.update(status='done', result_path=result['result_path'])
     except HTTPException as error:
         logger.warning('Fitting job failed: %s (HTTP %s)', job_id, error.status_code)
@@ -46,7 +46,7 @@ async def run_outfit_job(job_id, person, garment, extra, owner):
         job['finished'] = monotonic()
 
 
-async def queue_fitting(tasks, person_photo, garment, extra, owner):
+async def queue_fitting(tasks, person_photo, garment, extra, owner, item_ids=None):
     filename, data, mime = await validated_image(person_photo)
     garment_name, garment_data, garment_mime = await validated_image(garment)
     now = monotonic()
@@ -59,7 +59,7 @@ async def queue_fitting(tasks, person_photo, garment, extra, owner):
     cloth = UploadFile(BytesIO(garment_data), filename=garment_name, headers=Headers({'content-type': garment_mime}))
     job_id = uuid4().hex
     jobs[job_id] = {'status': 'pending'}
-    tasks.add_task(run_outfit_job, job_id, person, cloth, extra, owner)
+    tasks.add_task(run_outfit_job, job_id, person, cloth, extra, owner, item_ids)
     logger.info('Fitting upload accepted: %s', job_id)
     return JSONResponse({'job_id': job_id}, status_code=202)
 
@@ -107,10 +107,10 @@ async def try_on_outfit(
     filename, data, mime = references[0][1]
     cloth = UploadFile(BytesIO(data), filename=filename, headers=Headers({'content-type': mime}))
     if async_job:
-        return await queue_fitting(background_tasks, person_photo, cloth, [ref for _, ref in references[1:]], owner)
+        return await queue_fitting(background_tasks, person_photo, cloth, [ref for _, ref in references[1:]], owner, [item['id'] for item, _ in references])
     result = await generate_try_on(person_photo, cloth, [ref for _, ref in references[1:]])
     if owner:
-        await run_in_threadpool(record_fitting, result['result_id'], owner)
+        await run_in_threadpool(record_fitting, result['result_id'], owner, [item['id'] for item, _ in references])
     return {**result, 'item_ids': [item['id'] for item, _ in references]}
 
 
@@ -121,8 +121,8 @@ async def try_on_item(background_tasks: BackgroundTasks, person_photo: UploadFil
     item, (filename, data, mime) = await run_in_threadpool(get_reference, item_id)
     garment = UploadFile(BytesIO(data), filename=filename, headers=Headers({'content-type': mime}))
     if async_job:
-        return await queue_fitting(background_tasks, person_photo, garment, [], owner)
+        return await queue_fitting(background_tasks, person_photo, garment, [], owner, [item['id']])
     result = await generate_try_on(person_photo, garment)
     if owner:
-        await run_in_threadpool(record_fitting, result['result_id'], owner)
+        await run_in_threadpool(record_fitting, result['result_id'], owner, [item['id']])
     return {**result, 'item_ids': [item['id']]}

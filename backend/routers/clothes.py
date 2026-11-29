@@ -18,6 +18,7 @@ from routers.auth import Style
 
 router = APIRouter(prefix='/clothes', tags=['clothes'])
 logger = logging.getLogger(__name__)
+_comments: dict[str, list[dict]] = {}
 
 
 def search_web_image(data: bytes, key: str):
@@ -69,6 +70,8 @@ async def upload_clothes(
     public: bool = Form(False),
     reference_id: str | None = Form(None),
     style: Style | None = Form(None),
+    brand: str | None = Form(None, max_length=80),
+    price: int | None = Form(None, ge=0),
     photo_base64: list[str] | None = Form(None),
 ):
     if reference_id:
@@ -88,7 +91,27 @@ async def upload_clothes(
     except (ImportError, OSError, RuntimeError):
         logger.exception('Style inference failed')
         raise HTTPException(503, '스타일 모델을 실행할 수 없습니다.') from None
-    return await run_in_threadpool(wardrobe.register, name, category, public, image, prediction)
+    item = await run_in_threadpool(wardrobe.register, name, category, public, image, prediction)
+    if brand and brand.strip():
+        item['brand'] = brand.strip()
+    if price is not None:
+        item['price'] = price
+    return item
+
+
+@router.get('/{item_id}/comments')
+def list_comments(item_id: str):
+    return {'items': _comments.get(item_id, [])}
+
+
+@router.post('/{item_id}/comments', status_code=201)
+def add_comment(item_id: str, text: str = Form(..., min_length=1, max_length=300)):
+    clean = text.strip()
+    if not clean:
+        raise HTTPException(422, '댓글 내용을 입력해 주세요.')
+    entry = {'id': f'{item_id}-{len(_comments.get(item_id, [])) + 1}', 'author': '사용자', 'text': clean}
+    _comments.setdefault(item_id, []).insert(0, entry)
+    return entry
 
 
 @router.get('/{item_id}/image')

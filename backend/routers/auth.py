@@ -15,7 +15,7 @@ from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Form, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from config import BASE_DIR
@@ -266,11 +266,14 @@ def list_fittings(authorization: str | None = Header(None)):
             'public_items': [f'/results/{result_id}' for result_id, public in rows if public]}
 
 
+_snap_clothes: dict[str, list[dict]] = {}
+
+
 @router.get('/snaps')
 def list_snaps():
     with database() as db:
         rows = db.execute('SELECT result_id FROM snaps ORDER BY created DESC LIMIT 60').fetchall()
-    return {'items': [f'/results/{row[0]}' for row in rows]}
+    return {'items': [{'path': f'/results/{row[0]}', 'clothes': _snap_clothes.get(row[0], [])} for row in rows]}
 
 
 @router.post('/snaps')
@@ -283,6 +286,29 @@ def share_snap(body: SnapInput, authorization: str | None = Header(None)):
         if body.public:
             get_result_path(body.result_id)
             db.execute('INSERT OR IGNORE INTO snaps VALUES (?, ?, ?)', (body.result_id, email, int(time.time())))
+            ids = getattr(body, 'item_ids', None) or []
+            if ids:
+                from services import wardrobe
+                by_id = {c['id']: c for c in wardrobe.list_clothes()}
+                _snap_clothes[body.result_id] = [by_id[i] for i in ids if i in by_id]
         else:
             db.execute('DELETE FROM snaps WHERE result_id = ? AND email = ?', (body.result_id, email))
     return {'ok': True}
+
+
+_snap_ratings: dict[str, dict[str, int]] = {}
+
+
+@router.post('/snaps/rate')
+def rate_snap(result_id: str = Form(...), rating: int = Form(..., ge=1, le=5), authorization: str | None = Header(None)):
+    user_key = 'anonymous'
+    if authorization:
+        try:
+            with database() as db:
+                _, user_key = session(db, authorization)
+        except HTTPException:
+            pass
+    scores = _snap_ratings.setdefault(result_id, {})
+    scores[user_key] = rating
+    values = list(scores.values())
+    return {'ok': True, 'score': round(sum(values) / len(values), 1), 'count': len(values)}

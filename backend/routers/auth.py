@@ -239,6 +239,7 @@ def logout(authorization: str | None = Header(None)):
 class SnapInput(BaseModel):
     result_id: str = Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
     public: bool
+    item_ids: list[str] = Field(default_factory=list)
 
 
 def fitting_owner(authorization: str | None):

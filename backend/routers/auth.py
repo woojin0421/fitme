@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import sqlite3
@@ -8,7 +9,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from fastapi import APIRouter, Header, HTTPException
@@ -18,6 +19,7 @@ from config import BASE_DIR
 from services.storage import get_result_path
 
 router = APIRouter(prefix='/auth', tags=['auth'])
+logger = logging.getLogger(__name__)
 Style = Literal['casual', 'street', 'minimal', 'dandy', 'amekaji', 'sporty', 'gorpcore']
 
 
@@ -69,7 +71,8 @@ def code_digest(email: str, code: str) -> str:
 
 @router.post('/email', status_code=202)
 def send_code(body: EmailInput):
-    key, sender = os.getenv('RESEND_API_KEY'), os.getenv('AUTH_FROM_EMAIL')
+    key = os.getenv('RESEND_API_KEY', '').strip()
+    sender = os.getenv('AUTH_FROM_EMAIL', '').strip()
     if not key or not sender:
         raise HTTPException(503, '이메일 발송이 아직 설정되지 않았어요.')
     email = body.email.lower()
@@ -91,9 +94,14 @@ def send_code(body: EmailInput):
     try:
         with urlopen(request, timeout=10):
             pass
-    except (URLError, TimeoutError):
+    except (URLError, TimeoutError) as error:
         with database() as db:
             db.execute('DELETE FROM codes WHERE email = ? AND digest = ?', (email, signature))
+        if isinstance(error, HTTPError):
+            logger.warning('Resend email delivery rejected (HTTP %s)', error.code)
+            error.close()
+        else:
+            logger.warning('Resend email delivery connection failed (%s)', type(error).__name__)
         raise HTTPException(502, '인증 메일을 보내지 못했어요.') from None
     return {'sent': True}
 

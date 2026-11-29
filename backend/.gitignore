@@ -1,0 +1,6 @@
+.venv/
+.env
+__pycache__/
+uploads/
+results/
+data/wardrobe.sqlite3*

@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+python-multipart
+openai>=2.0
+python-dotenv
+Pillow
+torch
+transformers

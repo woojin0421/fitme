@@ -1,0 +1,57 @@
+{
+  "trained_threshold": {
+    "macro_f1": 0.3523809523809524,
+    "per_style_f1": {
+      "casual": 0.6666666666666666,
+      "street": 0.0,
+      "minimal": 1.0,
+      "dandy": 0.0,
+      "amekaji": 0.4,
+      "sporty": 0.0,
+      "gorpcore": 0.4
+    }
+  },
+  "trained_top2": {
+    "macro_f1": 0.34285714285714286,
+    "per_style_f1": {
+      "casual": 0.6666666666666666,
+      "street": 0.0,
+      "minimal": 0.6666666666666666,
+      "dandy": 0.0,
+      "amekaji": 0.4,
+      "sporty": 0.0,
+      "gorpcore": 0.6666666666666666
+    }
+  },
+  "zero_shot_top2": {
+    "macro_f1": 0.24081632653061225,
+    "per_style_f1": {
+      "casual": 0.2857142857142857,
+      "street": 0.6,
+      "minimal": 0.4,
+      "dandy": 0.0,
+      "amekaji": 0.0,
+      "sporty": 0.0,
+      "gorpcore": 0.4
+    }
+  },
+  "holdout_ids": [
+    7333137,
+    7060264,
+    7420798,
+    7477329,
+    7682295,
+    3773919,
+    7427484,
+    7532904
+  ],
+  "prompt_descriptors": {
+    "casual": "casual everyday",
+    "street": "streetwear",
+    "minimal": "minimalist",
+    "dandy": "smart casual tailored",
+    "amekaji": "American vintage workwear",
+    "sporty": "sporty athletic",
+    "gorpcore": "outdoor technical gorpcore"
+  }
+}

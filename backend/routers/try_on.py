@@ -1,4 +1,6 @@
 from io import BytesIO
+from base64 import b64decode
+from binascii import Error as Base64Error
 import logging
 from time import monotonic
 from uuid import uuid4
@@ -12,10 +14,25 @@ from services.wardrobe import CATEGORIES, get_reference
 from services.try_on import generate_try_on
 from routers.auth import fitting_owner, record_fitting
 from services.images import validated_image
+from config import MAX_IMAGE_BYTES
 
 router = APIRouter(prefix='/try-on', tags=['try-on'])
 logger = logging.getLogger(__name__)
 jobs: dict[str, dict] = {}
+
+
+def uploaded_person(photo: UploadFile | None, chunks: list[str] | None) -> UploadFile:
+    if photo is not None:
+        return photo
+    if not chunks:
+        raise HTTPException(422, '전신 사진을 첨부해 주세요.')
+    if sum(map(len, chunks)) > 4 * ((MAX_IMAGE_BYTES + 2) // 3):
+        raise HTTPException(413, '10MB 이하 사진을 선택해 주세요.')
+    try:
+        data = b64decode(''.join(chunks), validate=True)
+    except Base64Error:
+        raise HTTPException(422, '전신 사진 형식을 읽을 수 없어요.') from None
+    return UploadFile(BytesIO(data), filename='person.jpg', headers=Headers({'content-type': 'image/jpeg'}))
 
 
 @router.get('/jobs/{job_id}')
@@ -78,11 +95,13 @@ async def try_on(background_tasks: BackgroundTasks, person_photo: UploadFile = F
 @router.post('/outfit')
 async def try_on_outfit(
     background_tasks: BackgroundTasks,
-    person_photo: UploadFile = File(...),
+    person_photo: UploadFile | None = File(None),
+    person_base64: list[str] | None = Form(None),
     item_ids: list[str] = Form(...),
     async_job: bool = Form(False),
     authorization: str | None = Header(None),
 ):
+    person_photo = uploaded_person(person_photo, person_base64)
     owner = await run_in_threadpool(fitting_owner, authorization)
     item_ids = [part.strip() for value in item_ids for part in value.split(',')]
     if not 2 <= len(item_ids) <= 3 or not all(item_ids):
@@ -103,7 +122,8 @@ async def try_on_outfit(
 
 
 @router.post('/item')
-async def try_on_item(background_tasks: BackgroundTasks, person_photo: UploadFile = File(...), item_id: str = Form(...), async_job: bool = Form(False), authorization: str | None = Header(None)):
+async def try_on_item(background_tasks: BackgroundTasks, person_photo: UploadFile | None = File(None), item_id: str = Form(...), async_job: bool = Form(False), authorization: str | None = Header(None), person_base64: list[str] | None = Form(None)):
+    person_photo = uploaded_person(person_photo, person_base64)
     owner = await run_in_threadpool(fitting_owner, authorization)
     item, (filename, data, mime) = await run_in_threadpool(get_reference, item_id)
     garment = UploadFile(BytesIO(data), filename=filename, headers=Headers({'content-type': mime}))

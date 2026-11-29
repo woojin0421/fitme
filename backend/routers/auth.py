@@ -90,7 +90,12 @@ def send_code(body: EmailInput):
     request = Request('https://api.resend.com/emails', data=json.dumps({
         'from': sender, 'to': [email], 'subject': '핏미 로그인 인증번호',
         'text': f'핏미 인증번호는 {code}입니다. 10분 안에 입력해 주세요.',
-    }).encode(), headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'})
+    }).encode(), headers={
+        'Authorization': f'Bearer {key}',
+        'Content-Type': 'application/json',
+        'User-Agent': 'FitMe/1.0',
+        'Accept': 'application/json',
+    })
     try:
         with urlopen(request, timeout=10):
             pass

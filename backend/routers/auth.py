@@ -32,6 +32,11 @@ class EmailInput(BaseModel):
 
 class VerifyInput(EmailInput):
     code: str = Field(pattern=r'^[0-9]{6}$')
+    password: str | None = Field(default=None, min_length=8, max_length=128)
+
+
+class LoginInput(EmailInput):
+    password: str = Field(min_length=8, max_length=128)
 
 
 class ProfileInput(BaseModel):
@@ -53,6 +58,8 @@ def database():
             CREATE TABLE IF NOT EXISTS profiles (email TEXT PRIMARY KEY, styles TEXT);
             CREATE TABLE IF NOT EXISTS profile_names (email TEXT PRIMARY KEY, name TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS tokens (digest TEXT PRIMARY KEY, email TEXT, expires INTEGER);
+            CREATE TABLE IF NOT EXISTS passwords (email TEXT PRIMARY KEY, salt TEXT NOT NULL, digest TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS login_attempts (email TEXT PRIMARY KEY, started INTEGER, attempts INTEGER);
             CREATE TABLE IF NOT EXISTS snaps (result_id TEXT PRIMARY KEY, email TEXT, created INTEGER);
             CREATE TABLE IF NOT EXISTS fittings (result_id TEXT PRIMARY KEY, email TEXT, created INTEGER);
         """)
@@ -65,6 +72,42 @@ def database():
 
 def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def password_digest(password: str, salt: str) -> str:
+    return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=32768, r=8, p=3, maxmem=64 * 1024 * 1024).hex()
+
+
+def issue_session(db, email: str, now: int):
+    token = secrets.token_urlsafe(32)
+    db.execute('DELETE FROM tokens WHERE expires <= ?', (now,))
+    db.execute('INSERT OR IGNORE INTO profiles VALUES (?, ?)', (email, '[]'))
+    db.execute('INSERT INTO tokens VALUES (?, ?, ?)', (digest(token), email, now + 30 * 86400))
+    styles = db.execute('SELECT styles FROM profiles WHERE email = ?', (email,)).fetchone()[0]
+    name = db.execute('SELECT name FROM profile_names WHERE email = ?', (email,)).fetchone()
+    return {'token': token, 'email': email, 'styles': json.loads(styles), 'name': name[0] if name else ''}
+
+
+@router.post('/login')
+def login(body: LoginInput):
+    email = body.email.lower()
+    now = int(time.time())
+    with database() as db:
+        db.execute('DELETE FROM login_attempts WHERE started <= ?', (now - 900,))
+        attempt = db.execute('SELECT attempts FROM login_attempts WHERE email = ?', (email,)).fetchone()
+        if attempt and attempt[0] >= 8:
+            raise HTTPException(429, '로그인 시도가 너무 많아요. 잠시 후 다시 시도해 주세요.')
+        db.execute('INSERT INTO login_attempts VALUES (?, ?, 1) ON CONFLICT(email) DO UPDATE SET attempts = attempts + 1', (email, now))
+        record = db.execute('SELECT salt, digest FROM passwords WHERE email = ?', (email,)).fetchone()
+    computed = password_digest(body.password, record[0] if record else '00' * 16)
+    if not record or not hmac.compare_digest(computed, record[1]):
+        raise HTTPException(401, '이메일 또는 비밀번호를 확인해 주세요.')
+    with database() as db:
+        current = db.execute('SELECT salt, digest FROM passwords WHERE email = ?', (email,)).fetchone()
+        if current != record:
+            raise HTTPException(401, '이메일 또는 비밀번호를 확인해 주세요.')
+        db.execute('DELETE FROM login_attempts WHERE email = ?', (email,))
+        return issue_session(db, email, now)
 
 
 def code_digest(email: str, code: str) -> str:
@@ -138,17 +181,18 @@ def verify(body: VerifyInput):
     email = body.email.lower()
     signature = code_digest(email, body.code)
     now = int(time.time())
-    token = secrets.token_urlsafe(32)
     with database() as db:
         record = db.execute('SELECT digest, issued, attempts FROM codes WHERE email = ?', (email,)).fetchone()
         if record and now - record[1] <= 600 and record[2] < 5:
             if hmac.compare_digest(record[0], signature):
                 db.execute('DELETE FROM codes WHERE email = ?', (email,))
-                db.execute('DELETE FROM tokens WHERE expires <= ?', (now,))
-                db.execute('INSERT OR IGNORE INTO profiles VALUES (?, ?)', (email, '[]'))
-                db.execute('INSERT INTO tokens VALUES (?, ?, ?)', (digest(token), email, now + 30 * 86400))
-                styles = db.execute('SELECT styles FROM profiles WHERE email = ?', (email,)).fetchone()[0]
-                return {'token': token, 'email': email, 'styles': json.loads(styles)}
+                if body.password is not None:
+                    salt = secrets.token_hex(16)
+                    db.execute('INSERT OR REPLACE INTO passwords VALUES (?, ?, ?)',
+                               (email, salt, password_digest(body.password, salt)))
+                    db.execute('DELETE FROM tokens WHERE email = ?', (email,))
+                    db.execute('DELETE FROM login_attempts WHERE email = ?', (email,))
+                return issue_session(db, email, now)
             db.execute('UPDATE codes SET attempts = attempts + 1 WHERE email = ?', (email,))
     raise HTTPException(401, '인증번호가 틀렸거나 만료됐어요. 필요하면 다시 받아 주세요.')
 

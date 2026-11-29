@@ -1,4 +1,10 @@
 import logging
+import json
+import os
+from base64 import b64encode
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+from urllib.error import URLError
 from typing import Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
@@ -6,12 +12,47 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 
 from services import wardrobe
-from services.images import validated_image
+from services.images import uploaded_photo, validated_image
 from services.style_model import predict_styles
 from routers.auth import Style
 
 router = APIRouter(prefix='/clothes', tags=['clothes'])
 logger = logging.getLogger(__name__)
+
+
+def search_web_image(data: bytes, key: str):
+    request = Request('https://vision.googleapis.com/v1/images:annotate',
+        data=json.dumps({'requests': [{'image': {'content': b64encode(data).decode()},
+            'features': [{'type': 'WEB_DETECTION', 'maxResults': 12}]}]}).encode(),
+        headers={'Content-Type': 'application/json', 'X-Goog-Api-Key': key})
+    try:
+        with urlopen(request, timeout=20) as response:
+            result = json.load(response)['responses'][0]
+    except (URLError, TimeoutError, ValueError, KeyError, IndexError):
+        raise HTTPException(502, '이미지 검색에 실패했어요. 잠시 후 다시 시도해 주세요.') from None
+    if result.get('error'):
+        raise HTTPException(502, '이미지 검색 서비스에서 사진을 처리하지 못했어요.')
+    matches = []
+    seen = set()
+    for page in result.get('webDetection', {}).get('pagesWithMatchingImages', []):
+        url = page.get('url', '')
+        title = page.get('pageTitle', '').strip()
+        if not title or urlsplit(url).scheme != 'https' or url in seen:
+            continue
+        images = page.get('fullMatchingImages') or page.get('partialMatchingImages') or []
+        image = next((x['url'] for x in images if x.get('url', '').startswith('https://')), None)
+        seen.add(url)
+        matches.append({'title': title, 'url': url, 'image_url': image, 'exact_image': bool(page.get('fullMatchingImages'))})
+    return {'matches': matches}
+
+
+@router.post('/search-by-photo')
+async def search_by_photo(photo: UploadFile = File(...)):
+    key = os.getenv('GOOGLE_VISION_API_KEY', '').strip()
+    if not key:
+        raise HTTPException(503, '사진 검색 API가 아직 연결되지 않았어요.')
+    _, data, _ = await validated_image(photo)
+    return await run_in_threadpool(search_web_image, data, key)
 
 
 @router.get('')
@@ -28,11 +69,12 @@ async def upload_clothes(
     public: bool = Form(False),
     reference_id: str | None = Form(None),
     style: Style | None = Form(None),
+    photo_base64: list[str] | None = Form(None),
 ):
     if reference_id:
         _, image = await run_in_threadpool(wardrobe.get_reference, reference_id)
-    elif photo:
-        image = await validated_image(photo)
+    elif photo or photo_base64:
+        image = await validated_image(uploaded_photo(photo, photo_base64))
     else:
         raise HTTPException(422, '상품이나 옷 사진을 선택해 주세요.')
     name = name.strip()

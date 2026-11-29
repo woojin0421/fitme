@@ -273,7 +273,16 @@ _snap_clothes: dict[str, list[dict]] = {}
 def list_snaps():
     with database() as db:
         rows = db.execute('SELECT result_id FROM snaps ORDER BY created DESC LIMIT 60').fetchall()
-    return {'items': [{'path': f'/results/{row[0]}', 'clothes': _snap_clothes.get(row[0], [])} for row in rows]}
+    items = []
+    for (rid,) in rows:
+        scores = list(_snap_ratings.get(rid, {}).values())
+        items.append({
+            'path': f'/results/{rid}',
+            'clothes': _snap_clothes.get(rid, []),
+            'rating': round(sum(scores) / len(scores), 1) if scores else 0,
+            'rating_count': len(scores),
+        })
+    return {'items': items}
 
 
 @router.post('/snaps')

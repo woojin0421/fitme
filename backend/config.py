@@ -4,7 +4,7 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / '.env')
-RESULT_DIR = BASE_DIR / 'results'
+RESULT_DIR = Path(os.getenv('FITME_RESULT_DIR', str(BASE_DIR / 'results')))
 UPLOAD_DIR = BASE_DIR / 'uploads'
 RESULT_DIR.mkdir(exist_ok=True)
 UPLOAD_DIR.mkdir(exist_ok=True)

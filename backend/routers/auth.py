@@ -6,6 +6,9 @@ import os
 import secrets
 import sqlite3
 import time
+from base64 import urlsafe_b64encode
+from email.message import EmailMessage
+from urllib.parse import urlencode
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
@@ -24,7 +27,7 @@ Style = Literal['casual', 'street', 'minimal', 'dandy', 'amekaji', 'sporty', 'go
 
 
 class EmailInput(BaseModel):
-    email: str = Field(max_length=254, pattern=r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+    email: str = Field(max_length=254, pattern=r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 
 
 class VerifyInput(EmailInput):
@@ -33,6 +36,7 @@ class VerifyInput(EmailInput):
 
 class ProfileInput(BaseModel):
     styles: list[Style] = Field(min_length=1, max_length=7)
+    name: str | None = Field(default=None, min_length=1, max_length=40)
 
 
 @contextmanager
@@ -47,6 +51,7 @@ def database():
             );
             CREATE TABLE IF NOT EXISTS mail_budget (issued INTEGER);
             CREATE TABLE IF NOT EXISTS profiles (email TEXT PRIMARY KEY, styles TEXT);
+            CREATE TABLE IF NOT EXISTS profile_names (email TEXT PRIMARY KEY, name TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS tokens (digest TEXT PRIMARY KEY, email TEXT, expires INTEGER);
             CREATE TABLE IF NOT EXISTS snaps (result_id TEXT PRIMARY KEY, email TEXT, created INTEGER);
             CREATE TABLE IF NOT EXISTS fittings (result_id TEXT PRIMARY KEY, email TEXT, created INTEGER);
@@ -73,7 +78,10 @@ def code_digest(email: str, code: str) -> str:
 def send_code(body: EmailInput):
     key = os.getenv('RESEND_API_KEY', '').strip()
     sender = os.getenv('AUTH_FROM_EMAIL', '').strip()
-    if not key or not sender:
+    gmail = {field: os.getenv('GMAIL_' + field.upper(), '').strip()
+             for field in ('client_id', 'client_secret', 'refresh_token')}
+    use_gmail = any(gmail.values())
+    if not sender or (use_gmail and not all(gmail.values())) or (not use_gmail and not key):
         raise HTTPException(503, '이메일 발송이 아직 설정되지 않았어요.')
     email = body.email.lower()
     code = f'{secrets.randbelow(1_000_000):06d}'
@@ -97,13 +105,27 @@ def send_code(body: EmailInput):
         'Accept': 'application/json',
     })
     try:
+        if use_gmail:
+            token_request = Request('https://oauth2.googleapis.com/token', data=urlencode({
+                **gmail, 'grant_type': 'refresh_token',
+            }).encode())
+            with urlopen(token_request, timeout=10) as response:
+                access_token = json.load(response)['access_token']
+            message = EmailMessage()
+            message['From'] = sender
+            message['To'] = email
+            message['Subject'] = '핏미 로그인 인증번호'
+            message.set_content(f'핏미 인증번호는 {code}입니다. 10분 안에 입력해 주세요.')
+            request = Request('https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+                              data=json.dumps({'raw': urlsafe_b64encode(message.as_bytes()).decode()}).encode(),
+                              headers={'Authorization': f'Bearer {access_token}', 'Content-Type': 'application/json'})
         with urlopen(request, timeout=10):
             pass
     except (URLError, TimeoutError) as error:
         with database() as db:
             db.execute('DELETE FROM codes WHERE email = ? AND digest = ?', (email, signature))
         if isinstance(error, HTTPError):
-            logger.warning('Resend email delivery rejected (HTTP %s)', error.code)
+            logger.warning('%s email delivery rejected (HTTP %s)', 'Gmail' if use_gmail else 'Resend', error.code)
             error.close()
         else:
             logger.warning('Resend email delivery connection failed (%s)', type(error).__name__)
@@ -147,7 +169,19 @@ def update_profile(body: ProfileInput, authorization: str | None = Header(None))
     with database() as db:
         _, email = session(db, authorization)
         db.execute('UPDATE profiles SET styles = ? WHERE email = ?', (json.dumps(styles), email))
-    return {'email': email, 'styles': styles}
+        if body.name and body.name.strip():
+            db.execute('INSERT OR REPLACE INTO profile_names VALUES (?, ?)', (email, body.name.strip()))
+        row = db.execute('SELECT name FROM profile_names WHERE email = ?', (email,)).fetchone()
+    return {'email': email, 'styles': styles, 'name': row[0] if row else ''}
+
+
+@router.get('/profile')
+def get_profile(authorization: str | None = Header(None)):
+    with database() as db:
+        _, email = session(db, authorization)
+        styles = db.execute('SELECT styles FROM profiles WHERE email = ?', (email,)).fetchone()
+        name = db.execute('SELECT name FROM profile_names WHERE email = ?', (email,)).fetchone()
+    return {'email': email, 'styles': json.loads(styles[0]) if styles else [], 'name': name[0] if name else ''}
 
 
 @router.post('/logout')
@@ -179,8 +213,13 @@ def record_fitting(result_id: str, email: str):
 def list_fittings(authorization: str | None = Header(None)):
     with database() as db:
         _, email = session(db, authorization)
-        rows = db.execute('SELECT result_id FROM fittings WHERE email = ? ORDER BY created DESC LIMIT 60', (email,)).fetchall()
-    return {'items': [f'/results/{row[0]}' for row in rows]}
+        rows = db.execute("""
+            SELECT fittings.result_id, snaps.result_id IS NOT NULL
+            FROM fittings LEFT JOIN snaps USING (result_id)
+            WHERE fittings.email = ? ORDER BY fittings.created DESC LIMIT 60
+        """, (email,)).fetchall()
+    return {'items': [f'/results/{result_id}' for result_id, _ in rows],
+            'public_items': [f'/results/{result_id}' for result_id, public in rows if public]}
 
 
 @router.get('/snaps')

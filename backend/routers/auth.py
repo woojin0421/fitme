@@ -61,6 +61,7 @@ def database():
             CREATE TABLE IF NOT EXISTS passwords (email TEXT PRIMARY KEY, salt TEXT NOT NULL, digest TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS login_attempts (email TEXT PRIMARY KEY, started INTEGER, attempts INTEGER);
             CREATE TABLE IF NOT EXISTS snaps (result_id TEXT PRIMARY KEY, email TEXT, created INTEGER);
+            CREATE TABLE IF NOT EXISTS snap_clothes (result_id TEXT PRIMARY KEY, clothes_json TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS fittings (result_id TEXT PRIMARY KEY, email TEXT, created INTEGER);
         """)
         with db:
@@ -271,17 +272,31 @@ _snap_clothes: dict[str, list[dict]] = {}
 
 
 @router.get('/snaps')
-def list_snaps():
+def list_snaps(authorization: str | None = Header(None)):
+    user_key = 'anonymous'
+    if authorization:
+        try:
+            with database() as db:
+                _, user_key = session(db, authorization)
+        except HTTPException:
+            pass
     with database() as db:
-        rows = db.execute('SELECT result_id FROM snaps ORDER BY created DESC LIMIT 60').fetchall()
+        rows = db.execute("""
+            SELECT snaps.result_id, snap_clothes.clothes_json
+            FROM snaps LEFT JOIN snap_clothes USING (result_id)
+            ORDER BY snaps.created DESC LIMIT 60
+        """).fetchall()
     items = []
-    for (rid,) in rows:
-        scores = list(_snap_ratings.get(rid, {}).values())
+    for rid, clothes_json in rows:
+        scores_map = _snap_ratings.get(rid, {})
+        scores = list(scores_map.values())
+        clothes_list = json.loads(clothes_json) if clothes_json else _snap_clothes.get(rid, [])
         items.append({
             'path': f'/results/{rid}',
-            'clothes': _snap_clothes.get(rid, []),
+            'clothes': clothes_list,
             'rating': round(sum(scores) / len(scores), 1) if scores else 0,
             'rating_count': len(scores),
+            'my_rating': scores_map.get(user_key),
         })
     return {'items': items}
 
@@ -300,7 +315,9 @@ def share_snap(body: SnapInput, authorization: str | None = Header(None)):
             if ids:
                 from services import wardrobe
                 by_id = {c['id']: c for c in wardrobe.list_clothes()}
-                _snap_clothes[body.result_id] = [by_id[i] for i in ids if i in by_id]
+                clothes_list = [by_id[i] for i in ids if i in by_id]
+                _snap_clothes[body.result_id] = clothes_list
+                db.execute('INSERT OR REPLACE INTO snap_clothes VALUES (?, ?)', (body.result_id, json.dumps(clothes_list)))
         else:
             db.execute('DELETE FROM snaps WHERE result_id = ? AND email = ?', (body.result_id, email))
     return {'ok': True}

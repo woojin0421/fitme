@@ -70,8 +70,8 @@ def register(name, category, public, image, prediction, brand=None, price=None):
     if remote_storage.enabled():
         remote_storage.upload(f'clothes/{item_id}', data, mime)
     with db_connect('wardrobe') as db:
-        db.execute('INSERT INTO clothes VALUES (?, ?, ?, ?, ?)',
-                   (item_id, public, json.dumps(item, ensure_ascii=False), mime,
+        db.execute('INSERT INTO clothes (id, public, metadata, mime, image) VALUES (?, ?, ?, ?, ?)',
+                   (item_id, int(public), json.dumps(item, ensure_ascii=False), mime,
                     b'' if remote_storage.enabled() else data))
     return normalize_upload(item)
 

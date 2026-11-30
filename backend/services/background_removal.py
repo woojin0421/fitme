@@ -1,5 +1,6 @@
 import io
 import logging
+import os
 from PIL import Image, ImageOps, ImageFilter
 
 logger = logging.getLogger(__name__)
@@ -8,17 +9,19 @@ def remove_background_simple(image_bytes: bytes) -> tuple[bytes, str]:
     """
     Remove background and place garment cleanly centered on pure white (#FFFFFF),
     matching the catalog look (like Musinsa / New Balance card).
-    Uses rembg if installed, otherwise uses smart contrast/edge thresholding fallback.
+    Uses a bounded Pillow mask by default. Enable rembg on servers with spare CPU.
     """
-    try:
-        # Import first so rembg cannot exit when its optional runtime is missing.
-        import onnxruntime  # noqa: F401
-        from rembg import remove
-        output = remove(image_bytes)
-        img = Image.open(io.BytesIO(output)).convert('RGBA')
-    except (Exception, SystemExit) as e:
-        logger.info('rembg not available or failed (%s), using PIL studio mask fallback', e)
+    img = None
+    if os.getenv('FITME_USE_REMBG') == '1':
+        try:
+            from rembg import remove
+            output = remove(image_bytes)
+            img = Image.open(io.BytesIO(output)).convert('RGBA')
+        except (Exception, SystemExit) as e:
+            logger.info('rembg failed (%s), using Pillow mask', type(e).__name__)
+    if img is None:
         orig = Image.open(io.BytesIO(image_bytes))
+        orig.thumbnail((800, 800), Image.Resampling.LANCZOS)
         orig = ImageOps.exif_transpose(orig).convert('RGBA')
         
         # Estimate corners for background color
@@ -49,7 +52,8 @@ def remove_background_simple(image_bytes: bytes) -> tuple[bytes, str]:
         mask = Image.new('L', (w, h))
         mask.putdata(diff_data)
         mask = mask.filter(ImageFilter.GaussianBlur(1))
-        orig.putalpha(mask)
+        if mask.getbbox():
+            orig.putalpha(mask)
         img = orig
 
     # Composite onto solid white studio background

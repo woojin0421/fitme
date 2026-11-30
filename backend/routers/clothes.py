@@ -59,7 +59,13 @@ async def search_by_photo(photo: UploadFile = File(...)):
 @router.get('')
 def list_clothes(category: Literal['top', 'bottom', 'outer'] | None = None):
     items = wardrobe.list_clothes()
-    return {'items': [item for item in items if category is None or item['category'] == category]}
+    res = []
+    for item in items:
+        if category is None or item['category'] == category:
+            item_copy = dict(item)
+            item_copy['comment_count'] = len(_comments.get(item['id'], []))
+            res.append(item_copy)
+    return {'items': res}
 
 
 @router.post('', status_code=201)

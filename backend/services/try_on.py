@@ -19,10 +19,14 @@ TRY_ON_PROMPT = (
 )
 
 
+FIT_LABELS = {'over': 'oversized', 'regular': 'regular', 'slim': 'slim'}
+
+
 async def generate_try_on(
     person_photo: UploadFile,
     cloth_photo: UploadFile,
     extra_references: list[tuple[str, bytes, str]] | None = None,
+    fits: dict[str, str | None] | None = None,
 ) -> dict:
     try:
         if not os.getenv('OPENAI_API_KEY'):
@@ -40,6 +44,10 @@ async def generate_try_on(
                 'Replace the background with a clean, neutral white studio backdrop. '
                 'Return one realistic edited photograph.'
             )
+        if fits:
+            fit_parts = [f'{k}={FIT_LABELS[v]}' for k, v in fits.items() if v in FIT_LABELS]
+            if fit_parts:
+                prompt += f" Fit: {', '.join(fit_parts)}."
         if generation_lock.locked():
             raise HTTPException(429, '다른 이미지를 생성 중입니다. 완료 후 다시 시도해 주세요.')
         async with generation_lock:

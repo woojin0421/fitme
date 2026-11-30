@@ -3,6 +3,7 @@ import logging
 from time import monotonic
 from uuid import uuid4
 
+from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, File, Form, Header, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
@@ -26,11 +27,14 @@ async def job_status(job_id: str):
     return {key: value for key, value in job.items() if key != 'finished'}
 
 
-async def run_outfit_job(job_id, person, garment, extra, owner, item_ids=None):
+FitType = Literal['over', 'regular', 'slim']
+
+
+async def run_outfit_job(job_id, person, garment, extra, owner, item_ids=None, fits=None):
     job = jobs[job_id]
     logger.info('Fitting job started: %s', job_id)
     try:
-        result = await generate_try_on(person, garment, extra)
+        result = await generate_try_on(person, garment, extra, fits=fits)
         if owner:
             await run_in_threadpool(record_fitting, result['result_id'], owner, item_ids)
         job.update(status='done', result_path=result['result_path'])
@@ -46,7 +50,7 @@ async def run_outfit_job(job_id, person, garment, extra, owner, item_ids=None):
         job['finished'] = monotonic()
 
 
-async def queue_fitting(tasks, person_photo, garment, extra, owner, item_ids=None):
+async def queue_fitting(tasks, person_photo, garment, extra, owner, item_ids=None, fits=None):
     filename, data, mime = await validated_image(person_photo)
     garment_name, garment_data, garment_mime = await validated_image(garment)
     now = monotonic()
@@ -59,7 +63,7 @@ async def queue_fitting(tasks, person_photo, garment, extra, owner, item_ids=Non
     cloth = UploadFile(BytesIO(garment_data), filename=garment_name, headers=Headers({'content-type': garment_mime}))
     job_id = uuid4().hex
     jobs[job_id] = {'status': 'pending'}
-    tasks.add_task(run_outfit_job, job_id, person, cloth, extra, owner, item_ids)
+    tasks.add_task(run_outfit_job, job_id, person, cloth, extra, owner, item_ids, fits)
     logger.info('Fitting upload accepted: %s', job_id)
     return JSONResponse({'job_id': job_id}, status_code=202)
 
@@ -73,13 +77,17 @@ async def try_on(
     authorization: str | None = Header(None),
     person_base64: list[str] | None = Form(None),
     cloth_base64: list[str] | None = Form(None),
+    top_fit: FitType | None = Form(None),
+    bottom_fit: FitType | None = Form(None),
+    outer_fit: FitType | None = Form(None),
 ):
     person_photo = uploaded_photo(person_photo, person_base64)
     cloth_photo = uploaded_photo(cloth_photo, cloth_base64)
     owner = await run_in_threadpool(fitting_owner, authorization)
+    fits = {'top': top_fit, 'bottom': bottom_fit, 'outer': outer_fit}
     if async_job:
-        return await queue_fitting(background_tasks, person_photo, cloth_photo, [], owner)
-    result = await generate_try_on(person_photo, cloth_photo)
+        return await queue_fitting(background_tasks, person_photo, cloth_photo, [], owner, fits=fits)
+    result = await generate_try_on(person_photo, cloth_photo, fits=fits)
     if owner:
         await run_in_threadpool(record_fitting, result['result_id'], owner)
     return result
@@ -93,9 +101,13 @@ async def try_on_outfit(
     item_ids: list[str] = Form(...),
     async_job: bool = Form(False),
     authorization: str | None = Header(None),
+    top_fit: FitType | None = Form(None),
+    bottom_fit: FitType | None = Form(None),
+    outer_fit: FitType | None = Form(None),
 ):
     person_photo = uploaded_photo(person_photo, person_base64)
     owner = await run_in_threadpool(fitting_owner, authorization)
+    fits = {'top': top_fit, 'bottom': bottom_fit, 'outer': outer_fit}
     item_ids = [part.strip() for value in item_ids for part in value.split(',')]
     if not 2 <= len(item_ids) <= 3 or not all(item_ids):
         raise HTTPException(422, '상품 ID를 2개 또는 3개 입력해 주세요.')
@@ -107,22 +119,23 @@ async def try_on_outfit(
     filename, data, mime = references[0][1]
     cloth = UploadFile(BytesIO(data), filename=filename, headers=Headers({'content-type': mime}))
     if async_job:
-        return await queue_fitting(background_tasks, person_photo, cloth, [ref for _, ref in references[1:]], owner, [item['id'] for item, _ in references])
-    result = await generate_try_on(person_photo, cloth, [ref for _, ref in references[1:]])
+        return await queue_fitting(background_tasks, person_photo, cloth, [ref for _, ref in references[1:]], owner, [item['id'] for item, _ in references], fits=fits)
+    result = await generate_try_on(person_photo, cloth, [ref for _, ref in references[1:]], fits=fits)
     if owner:
         await run_in_threadpool(record_fitting, result['result_id'], owner, [item['id'] for item, _ in references])
     return {**result, 'item_ids': [item['id'] for item, _ in references]}
 
 
 @router.post('/item')
-async def try_on_item(background_tasks: BackgroundTasks, person_photo: UploadFile | None = File(None), item_id: str = Form(...), async_job: bool = Form(False), authorization: str | None = Header(None), person_base64: list[str] | None = Form(None)):
+async def try_on_item(background_tasks: BackgroundTasks, person_photo: UploadFile | None = File(None), item_id: str = Form(...), async_job: bool = Form(False), authorization: str | None = Header(None), person_base64: list[str] | None = Form(None), top_fit: FitType | None = Form(None), bottom_fit: FitType | None = Form(None), outer_fit: FitType | None = Form(None)):
     person_photo = uploaded_photo(person_photo, person_base64)
     owner = await run_in_threadpool(fitting_owner, authorization)
+    fits = {'top': top_fit, 'bottom': bottom_fit, 'outer': outer_fit}
     item, (filename, data, mime) = await run_in_threadpool(get_reference, item_id)
     garment = UploadFile(BytesIO(data), filename=filename, headers=Headers({'content-type': mime}))
     if async_job:
-        return await queue_fitting(background_tasks, person_photo, garment, [], owner, [item['id']])
-    result = await generate_try_on(person_photo, garment)
+        return await queue_fitting(background_tasks, person_photo, garment, [], owner, [item['id']], fits=fits)
+    result = await generate_try_on(person_photo, garment, fits=fits)
     if owner:
         await run_in_threadpool(record_fitting, result['result_id'], owner, [item['id']])
     return {**result, 'item_ids': [item['id']]}

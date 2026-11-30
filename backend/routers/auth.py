@@ -72,7 +72,11 @@ def login(body: LoginInput):
         attempt = db.execute('SELECT attempts FROM login_attempts WHERE email = ?', (email,)).fetchone()
         if attempt and attempt[0] >= 8:
             raise HTTPException(429, '로그인 시도가 너무 많아요. 잠시 후 다시 시도해 주세요.')
-        db.execute('INSERT INTO login_attempts VALUES (?, ?, 1) ON CONFLICT(email) DO UPDATE SET attempts = attempts + 1', (email, now))
+        db.execute(
+            'INSERT INTO login_attempts VALUES (?, ?, 1) '
+            'ON CONFLICT(email) DO UPDATE SET attempts = login_attempts.attempts + 1',
+            (email, now),
+        )
         record = db.execute('SELECT salt, digest FROM passwords WHERE email = ?', (email,)).fetchone()
     computed = password_digest(body.password, record[0] if record else '00' * 16)
     if not record or not hmac.compare_digest(computed, record[1]):

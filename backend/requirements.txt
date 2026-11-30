@@ -7,4 +7,4 @@ psycopg[binary,pool]>=3.2,<4
 Pillow
 torch
 transformers
-rembg
+rembg[cpu]

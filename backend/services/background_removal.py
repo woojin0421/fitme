@@ -11,10 +11,12 @@ def remove_background_simple(image_bytes: bytes) -> tuple[bytes, str]:
     Uses rembg if installed, otherwise uses smart contrast/edge thresholding fallback.
     """
     try:
+        # Import first so rembg cannot exit when its optional runtime is missing.
+        import onnxruntime  # noqa: F401
         from rembg import remove
         output = remove(image_bytes)
         img = Image.open(io.BytesIO(output)).convert('RGBA')
-    except Exception as e:
+    except (Exception, SystemExit) as e:
         logger.info('rembg not available or failed (%s), using PIL studio mask fallback', e)
         orig = Image.open(io.BytesIO(image_bytes))
         orig = ImageOps.exif_transpose(orig).convert('RGBA')

@@ -1,13 +1,13 @@
 import json
-import sqlite3
-from contextlib import closing
 from functools import lru_cache
 from itertools import product
 from uuid import uuid4
 
 from fastapi import HTTPException
 
-from config import BASE_DIR, ALLOWED_IMAGE_TYPES
+from config import BASE_DIR, DATA_DIR, ALLOWED_IMAGE_TYPES
+from services.database import connect as db_connect
+from services import remote_storage
 
 DATA = BASE_DIR / 'data'
 CATALOG = BASE_DIR.parent / 'musinsa_dataset'
@@ -38,52 +38,67 @@ def catalog():
                 'style_labels': annotation.get('style_labels', []),
                 'label_status': annotation.get('label_status', 'unlabeled'),
                 'image_path': f'/clothes/{item_id}/image', 'source': 'catalog',
+                'visibility': 'public',
             }, photo)
     return items
 
 
-def connect():
-    db = sqlite3.connect(DATA / 'wardrobe.sqlite3')
-    db.execute("""CREATE TABLE IF NOT EXISTS clothes (
-        id TEXT PRIMARY KEY, public INTEGER NOT NULL, metadata TEXT NOT NULL,
-        mime TEXT NOT NULL, image BLOB NOT NULL
-    )""")
-    return db
+def normalize_upload(item):
+    """Present older uploads with the same public fields as catalog items."""
+    labels = item.get('style_labels')
+    if labels is None:
+        labels = item.get('predicted_styles', [])
+    return {
+        'id': item['id'], 'goods_no': None, 'category': item['category'],
+        'name': item['name'], 'brand': item.get('brand'), 'price': item.get('price'),
+        'style_labels': labels, 'label_status': item.get('label_status', 'predicted'),
+        'image_path': item.get('image_path'), 'source': 'upload',
+        'visibility': item.get('visibility', 'public'),
+    }
 
 
-def register(name, category, public, image, prediction):
+def register(name, category, public, image, prediction, brand=None, price=None):
     item_id = str(uuid4())
-    item = {'id': item_id, 'name': name, 'category': category, 'source': 'upload',
-            'visibility': 'public' if public else 'private', **prediction}
+    item = {'id': item_id, 'goods_no': None, 'name': name, 'category': category, 'source': 'upload',
+            'visibility': 'public' if public else 'private',
+            'brand': brand, 'price': price,
+            'style_labels': prediction.get('predicted_styles', []),
+            'label_status': 'predicted'}
     if public:
         item['image_path'] = f'/clothes/{item_id}/image'
     _, data, mime = image
-    with closing(connect()) as db, db:
+    if remote_storage.enabled():
+        remote_storage.upload(f'clothes/{item_id}', data, mime)
+    with db_connect('wardrobe') as db:
         db.execute('INSERT INTO clothes VALUES (?, ?, ?, ?, ?)',
-                   (item_id, public, json.dumps(item, ensure_ascii=False), mime, data))
-    return item
+                   (item_id, public, json.dumps(item, ensure_ascii=False), mime,
+                    b'' if remote_storage.enabled() else data))
+    return normalize_upload(item)
 
 
 def list_clothes():
-    with closing(connect()) as db:
+    with db_connect('wardrobe') as db:
         uploaded = db.execute('SELECT metadata FROM clothes WHERE public = 1 ORDER BY id').fetchall()
-    return [item for item, _ in catalog().values()] + [json.loads(row[0]) for row in uploaded]
+    return [item for item, _ in catalog().values()] + [normalize_upload(json.loads(row[0])) for row in uploaded]
 
 
 def get_reference(item_id):
     if item_id in catalog():
         item, path = catalog()[item_id]
         return item, (path.name, path.read_bytes(), 'image/png')
-    with closing(connect()) as db:
+    with db_connect('wardrobe') as db:
         row = db.execute('SELECT metadata, mime, image FROM clothes WHERE id = ? AND public = 1',
                          (item_id,)).fetchone()
     if row is None:
         raise HTTPException(404, '해당 의류를 찾을 수 없습니다.')
     metadata, mime, data = row
-    return json.loads(metadata), (f'garment{ALLOWED_IMAGE_TYPES[mime]}', data, mime)
+    if remote_storage.enabled():
+        data = remote_storage.download(f'clothes/{item_id}')
+    return normalize_upload(json.loads(metadata)), (f'garment{ALLOWED_IMAGE_TYPES[mime]}', bytes(data), mime)
 
 
 def recommend(style, include_outer, *, photo_match=None):
+    import random
     items = list_clothes()
     groups = [[item for item in items if item['category'] == category] for category in CATEGORIES]
     if not include_outer or not groups[2]:
@@ -92,19 +107,30 @@ def recommend(style, include_outer, *, photo_match=None):
     def match(item):
         if photo_match is not None:
             return photo_match(item)
-        if item['source'] == 'upload':
-            return item['style_scores'].get(style, 0)
-        if style in item['style_labels']:
-            return 0.6 if item['label_status'] == 'needs_review' else 1.0
+        if style in item.get('style_labels', []):
+            return 0.6 if item.get('label_status') == 'needs_review' else 1.0
         return 0.0
 
-    # Keep candidate generation bounded as the shared catalog grows.
-    groups = [sorted(group, key=lambda item: -match(item) if item else 0)[:12]
-              for group in groups]
+    # Pick top scoring candidates with minor shuffle jitter so the exact same set isn't always returned
+    cand_groups = []
+    for g in groups:
+        if not g:
+            cand_groups.append([None])
+            continue
+        # Score each item with small random tie-breaker for diversity
+        scored = [(item, (match(item) if item else 0) + random.uniform(0, 0.08)) for item in g]
+        scored.sort(key=lambda x: -x[1])
+        cand_groups.append([item for item, _ in scored[:12]])
+
     outfits = []
-    for combination in product(*groups):
+    for combination in product(*cand_groups):
         garments = [item for item in combination if item]
+        if not garments:
+            continue
         score = sum(map(match, garments)) / len(garments)
         outfits.append({'score': round(score, 4), 'clothes': garments,
                         'item_ids': [item['id'] for item in garments]})
-    return sorted(outfits, key=lambda outfit: -outfit['score'])[:3]
+    
+    # Shuffle slightly within top scores to recommend varied outfits across users
+    outfits.sort(key=lambda outfit: -(outfit['score'] + random.uniform(0, 0.05)))
+    return outfits[:3]

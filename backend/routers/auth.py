@@ -4,13 +4,10 @@ import json
 import logging
 import os
 import secrets
-import sqlite3
 import time
 from base64 import urlsafe_b64encode
 from email.message import EmailMessage
 from urllib.parse import urlencode
-from contextlib import contextmanager
-from pathlib import Path
 from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -18,8 +15,8 @@ from urllib.request import Request, urlopen
 from fastapi import APIRouter, Form, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from config import BASE_DIR
-from services.storage import get_result_path
+from services.database import connect
+from services.storage import get_result_data
 
 router = APIRouter(prefix='/auth', tags=['auth'])
 logger = logging.getLogger(__name__)
@@ -44,31 +41,8 @@ class ProfileInput(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=40)
 
 
-@contextmanager
 def database():
-    path = Path(os.getenv('AUTH_DB_PATH', str(BASE_DIR / 'data' / 'auth.sqlite3')))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path)
-    try:
-        db.executescript("""
-            CREATE TABLE IF NOT EXISTS codes (
-                email TEXT PRIMARY KEY, digest TEXT, issued INTEGER, attempts INTEGER
-            );
-            CREATE TABLE IF NOT EXISTS mail_budget (issued INTEGER);
-            CREATE TABLE IF NOT EXISTS profiles (email TEXT PRIMARY KEY, styles TEXT);
-            CREATE TABLE IF NOT EXISTS profile_names (email TEXT PRIMARY KEY, name TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS tokens (digest TEXT PRIMARY KEY, email TEXT, expires INTEGER);
-            CREATE TABLE IF NOT EXISTS passwords (email TEXT PRIMARY KEY, salt TEXT NOT NULL, digest TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS login_attempts (email TEXT PRIMARY KEY, started INTEGER, attempts INTEGER);
-            CREATE TABLE IF NOT EXISTS snaps (result_id TEXT PRIMARY KEY, email TEXT, created INTEGER);
-            CREATE TABLE IF NOT EXISTS snap_clothes (result_id TEXT PRIMARY KEY, clothes_json TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS fittings (result_id TEXT PRIMARY KEY, email TEXT, created INTEGER);
-        """)
-        with db:
-            db.execute('BEGIN IMMEDIATE')
-            yield db
-    finally:
-        db.close()
+    return connect('auth')
 
 
 def digest(value: str) -> str:
@@ -295,7 +269,9 @@ def list_snaps(authorization: str | None = Header(None)):
         """).fetchall()
     items = []
     for rid, clothes_json in rows:
-        scores_map = _snap_ratings.get(rid, {})
+        with database() as db:
+            scores_map = dict(db.execute('SELECT user_key, rating FROM snap_ratings WHERE result_id = ?',
+                                         (rid,)).fetchall())
         scores = list(scores_map.values())
         clothes_list = json.loads(clothes_json) if clothes_json else _snap_clothes.get(rid, [])
         items.append({
@@ -316,7 +292,7 @@ def share_snap(body: SnapInput, authorization: str | None = Header(None)):
         if owner != (email,):
             raise HTTPException(404, '내 계정의 피팅만 게시할 수 있어요.')
         if body.public:
-            get_result_path(body.result_id)
+            get_result_data(body.result_id)
             db.execute('INSERT OR IGNORE INTO snaps VALUES (?, ?, ?)', (body.result_id, email, int(time.time())))
             ids = getattr(body, 'item_ids', None) or []
             if ids:
@@ -330,9 +306,6 @@ def share_snap(body: SnapInput, authorization: str | None = Header(None)):
     return {'ok': True}
 
 
-_snap_ratings: dict[str, dict[str, int]] = {}
-
-
 @router.post('/snaps/rate')
 def rate_snap(result_id: str = Form(...), rating: int = Form(..., ge=1, le=5), authorization: str | None = Header(None)):
     user_key = 'anonymous'
@@ -342,7 +315,8 @@ def rate_snap(result_id: str = Form(...), rating: int = Form(..., ge=1, le=5), a
                 _, user_key = session(db, authorization)
         except HTTPException:
             pass
-    scores = _snap_ratings.setdefault(result_id, {})
-    scores[user_key] = rating
-    values = list(scores.values())
+    with database() as db:
+        db.execute('INSERT INTO snap_ratings VALUES (?, ?, ?) ON CONFLICT(result_id, user_key) DO UPDATE SET rating = excluded.rating',
+                   (result_id, user_key, rating))
+        values = [row[0] for row in db.execute('SELECT rating FROM snap_ratings WHERE result_id = ?', (result_id,)).fetchall()]
     return {'ok': True, 'score': round(sum(values) / len(values), 1), 'count': len(values)}

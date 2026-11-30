@@ -3,6 +3,8 @@ uvicorn
 python-multipart
 openai>=2.0
 python-dotenv
+psycopg[binary]>=3.2,<4
 Pillow
 torch
 transformers
+rembg

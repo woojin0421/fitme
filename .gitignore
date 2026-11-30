@@ -14,6 +14,11 @@ node_modules/
 /dataset_preprocessed_sample/
 /dataset_preprocessed_v2/
 /fitme-backend.zip
+/render_backup_*/
+/render_backup_*.zip
+/render_backup_snaps_*/
+/render_backup_snaps_*.zip
+/render_private_backup*.zip
 /backend/uploads/
 /backend/results/
 /backend/data/wardrobe.sqlite3*

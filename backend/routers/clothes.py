@@ -1,6 +1,8 @@
 import logging
 import json
 import os
+import time
+from uuid import uuid4
 from base64 import b64encode
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -12,13 +14,14 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 
 from services import wardrobe
+from services.database import connect as db_connect
 from services.images import uploaded_photo, validated_image
+from services.background_removal import remove_background_simple
 from services.style_model import predict_styles
 from routers.auth import Style
 
 router = APIRouter(prefix='/clothes', tags=['clothes'])
 logger = logging.getLogger(__name__)
-_comments: dict[str, list[dict]] = {}
 
 
 def search_web_image(data: bytes, key: str):
@@ -59,11 +62,13 @@ async def search_by_photo(photo: UploadFile = File(...)):
 @router.get('')
 def list_clothes(category: Literal['top', 'bottom', 'outer'] | None = None):
     items = wardrobe.list_clothes()
+    with db_connect('wardrobe') as db:
+        counts = dict(db.execute('SELECT item_id, COUNT(*) FROM clothes_comments GROUP BY item_id').fetchall())
     res = []
     for item in items:
         if category is None or item['category'] == category:
             item_copy = dict(item)
-            item_copy['comment_count'] = len(_comments.get(item['id'], []))
+            item_copy['comment_count'] = counts.get(item['id'], 0)
             res.append(item_copy)
     return {'items': res}
 
@@ -84,6 +89,9 @@ async def upload_clothes(
         _, image = await run_in_threadpool(wardrobe.get_reference, reference_id)
     elif photo or photo_base64:
         image = await validated_image(uploaded_photo(photo, photo_base64))
+        # Remove background & center onto clean white catalog background
+        processed_data, processed_mime = await run_in_threadpool(remove_background_simple, image[1])
+        image = (image[0], processed_data, processed_mime)
     else:
         raise HTTPException(422, '상품이나 옷 사진을 선택해 주세요.')
     name = name.strip()
@@ -97,17 +105,19 @@ async def upload_clothes(
     except (ImportError, OSError, RuntimeError):
         logger.exception('Style inference failed')
         raise HTTPException(503, '스타일 모델을 실행할 수 없습니다.') from None
-    item = await run_in_threadpool(wardrobe.register, name, category, public, image, prediction)
-    if brand and brand.strip():
-        item['brand'] = brand.strip()
-    if price is not None:
-        item['price'] = price
+    item = await run_in_threadpool(
+        wardrobe.register, name, category, public, image, prediction,
+        brand.strip() if brand else None, price,
+    )
     return item
 
 
 @router.get('/{item_id}/comments')
 def list_comments(item_id: str):
-    return {'items': _comments.get(item_id, [])}
+    with db_connect('wardrobe') as db:
+        rows = db.execute('SELECT id, author, text FROM clothes_comments WHERE item_id = ? ORDER BY created DESC',
+                          (item_id,)).fetchall()
+    return {'items': [{'id': rid, 'author': author, 'text': text} for rid, author, text in rows]}
 
 
 @router.post('/{item_id}/comments', status_code=201)
@@ -115,8 +125,10 @@ def add_comment(item_id: str, text: str = Form(..., min_length=1, max_length=300
     clean = text.strip()
     if not clean:
         raise HTTPException(422, '댓글 내용을 입력해 주세요.')
-    entry = {'id': f'{item_id}-{len(_comments.get(item_id, [])) + 1}', 'author': '사용자', 'text': clean}
-    _comments.setdefault(item_id, []).insert(0, entry)
+    entry = {'id': str(uuid4()), 'author': '사용자', 'text': clean}
+    with db_connect('wardrobe') as db:
+        db.execute('INSERT INTO clothes_comments VALUES (?, ?, ?, ?, ?)',
+                   (entry['id'], item_id, entry['author'], clean, int(time.time())))
     return entry
 
 

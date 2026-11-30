@@ -59,7 +59,11 @@ def _get_pool():
             return _pg_pool
         from psycopg_pool import ConnectionPool
         url = os.getenv('DATABASE_URL', '').strip()
-        _pg_pool = ConnectionPool(url, min_size=1, max_size=5, timeout=10, open=True)
+        # Supabase's shared transaction pooler cannot retain prepared statements.
+        _pg_pool = ConnectionPool(
+            url, kwargs={'prepare_threshold': None},
+            min_size=1, max_size=5, timeout=10, open=True,
+        )
         return _pg_pool
 
 

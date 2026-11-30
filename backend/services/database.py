@@ -3,6 +3,7 @@
 import os
 import re
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -43,6 +44,24 @@ REPLACE_COLUMNS = {
     'snap_ratings': ('result_id', 'user_key', 'rating'),
 }
 
+# ── PostgreSQL connection pool (reused across requests) ──
+_pg_pool = None
+_pg_pool_lock = threading.Lock()
+_pg_schemas_done = set()
+
+
+def _get_pool():
+    global _pg_pool
+    if _pg_pool is not None:
+        return _pg_pool
+    with _pg_pool_lock:
+        if _pg_pool is not None:
+            return _pg_pool
+        from psycopg_pool import ConnectionPool
+        url = os.getenv('DATABASE_URL', '').strip()
+        _pg_pool = ConnectionPool(url, min_size=1, max_size=5, timeout=10, open=True)
+        return _pg_pool
+
 
 class PostgresConnection:
     def __init__(self, connection):
@@ -70,11 +89,15 @@ class PostgresConnection:
 def connect(kind):
     url = os.getenv('DATABASE_URL', '').strip()
     if url:
-        import psycopg
-        with psycopg.connect(url, connect_timeout=10) as connection:
-            for statement in (AUTH_SCHEMA if kind == 'auth' else WARDROBE_SCHEMA).split(';'):
-                if statement.strip():
-                    connection.execute(statement)
+        pool = _get_pool()
+        with pool.connection() as connection:
+            # Run schema DDL only once per kind per process lifetime
+            if kind not in _pg_schemas_done:
+                for statement in (AUTH_SCHEMA if kind == 'auth' else WARDROBE_SCHEMA).split(';'):
+                    if statement.strip():
+                        connection.execute(statement)
+                connection.commit()
+                _pg_schemas_done.add(kind)
             yield PostgresConnection(connection)
     else:
         path = Path(os.getenv('AUTH_DB_PATH', str(DATA_DIR / 'auth.sqlite3'))) if kind == 'auth' else DATA_DIR / 'wardrobe.sqlite3'

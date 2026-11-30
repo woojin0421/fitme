@@ -112,6 +112,30 @@ async def upload_clothes(
     return item
 
 
+@router.patch('/{item_id}')
+async def update_clothes(
+    item_id: str,
+    name: str | None = Form(None, max_length=160),
+    brand: str | None = Form(None, max_length=80),
+    price: int | None = Form(None, ge=0),
+):
+    with db_connect('wardrobe') as db:
+        row = db.execute('SELECT metadata FROM clothes WHERE id = ?', (item_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, '해당 의류를 찾을 수 없습니다.')
+    meta = json.loads(row[0])
+    if name is not None and name.strip():
+        meta['name'] = name.strip()
+    if brand is not None:
+        meta['brand'] = brand.strip() or None
+    if price is not None:
+        meta['price'] = price
+    with db_connect('wardrobe') as db:
+        db.execute('UPDATE clothes SET metadata = ? WHERE id = ?',
+                   (json.dumps(meta, ensure_ascii=False), item_id))
+    return wardrobe.normalize_upload(meta)
+
+
 @router.get('/{item_id}/comments')
 def list_comments(item_id: str):
     with db_connect('wardrobe') as db:
